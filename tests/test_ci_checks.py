@@ -425,6 +425,87 @@ def test_smoke_recon_preserves_json_and_failure_checks(tmp_path, monkeypatch):
     assert any("failed" in p for p in ci_checks.smoke_recon(skill_dir))
 
 
+@pytest.mark.parametrize(
+    "json_content, expected",
+    [
+        ("[]", "not a JSON object"),
+        ("null", "not a JSON object"),
+        (json.dumps({"inventory": []}), "non-object 'inventory'"),
+        (json.dumps({"inventory": None}), "non-object 'inventory'"),
+        (json.dumps({"inventory": {"total": "2"}}), "invalid inventory 'total'"),
+        (json.dumps({"inventory": {"total": 1.5}}), "invalid inventory 'total'"),
+        (json.dumps({"inventory": {"total": -1}}), "invalid inventory 'total'"),
+        (json.dumps({"inventory": {"total": True}}), "invalid inventory 'total'"),
+        (json.dumps({"inventory": {"total": None}}), "invalid inventory 'total'"),
+    ],
+    ids=[
+        "root-array",
+        "root-null",
+        "inventory-list",
+        "inventory-null",
+        "total-string",
+        "total-float",
+        "total-negative",
+        "total-bool",
+        "total-null",
+    ],
+)
+def test_smoke_recon_reports_malformed_inventory_shapes(
+    tmp_path, monkeypatch, json_content, expected
+):
+    """Valid JSON with the wrong shape is a named problem, not an AttributeError."""
+    skill_dir = make_skill(tmp_path)
+    _mock_recon(
+        monkeypatch,
+        sarif_content=json.dumps({"version": "2.1.0", "runs": []}),
+        json_content=json_content,
+    )
+    problems = ci_checks.smoke_recon(skill_dir)
+    assert any(expected in p for p in problems), problems
+    assert not any("0 files" in p for p in problems)
+
+
+def test_smoke_recon_malformed_inventory_still_checks_sarif(tmp_path, monkeypatch):
+    """A bad inventory shape does not hide an invalid SARIF report."""
+    skill_dir = make_skill(tmp_path)
+    _mock_recon(
+        monkeypatch,
+        sarif_content=json.dumps({"version": "2.0.0", "runs": []}),
+        json_content="[]",
+    )
+    problems = ci_checks.smoke_recon(skill_dir)
+    assert any("not a JSON object" in p for p in problems)
+    assert any("version" in p and "2.1.0" in p for p in problems)
+
+
+def test_smoke_recon_malformed_inventory_checks_every_eval_app(tmp_path, monkeypatch):
+    """Each eval app gets its own problem line; one bad app does not stop the rest."""
+    skill_dir = make_skill(tmp_path)
+    extra = skill_dir / "evals" / "case" / "files" / "second-app"
+    extra.mkdir(parents=True)
+    (extra / "server.js").write_text("x\n", encoding="utf-8")
+    _mock_recon(
+        monkeypatch,
+        sarif_content=json.dumps({"version": "2.1.0", "runs": []}),
+        json_content="null",
+    )
+    problems = ci_checks.smoke_recon(skill_dir)
+    bad = [p for p in problems if "not a JSON object" in p]
+    assert len(bad) == len(ci_checks.eval_apps(skill_dir)) >= 2
+
+
+def test_smoke_recon_missing_total_still_reports_zero_files(tmp_path, monkeypatch):
+    """A missing inventory or total keeps the existing '0 files' diagnostic."""
+    skill_dir = make_skill(tmp_path)
+    for content in (json.dumps({}), json.dumps({"inventory": {}})):
+        _mock_recon(
+            monkeypatch,
+            sarif_content=json.dumps({"version": "2.1.0", "runs": []}),
+            json_content=content,
+        )
+        assert any("0 files" in p for p in ci_checks.smoke_recon(skill_dir))
+
+
 def test_check_skill_links_valid_and_external_urls(tmp_path):
     """Valid local references, scripts, repeats, and external URLs pass."""
     skill_dir = tmp_path / "fullstack-audit"

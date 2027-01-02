@@ -203,6 +203,24 @@ def eval_apps(skill_dir=SKILL_DIR):
     return apps
 
 
+def _inventory_total(data):
+    """Return (problem, total) for a parsed recon JSON report.
+
+    problem is a short description when the report shape is wrong, else None.
+    A missing inventory or total is not a shape problem: it yields total 0,
+    which the caller reports as "0 files".
+    """
+    if not isinstance(data, dict):
+        return f"is not a JSON object (got {type(data).__name__})", 0
+    inventory = data.get("inventory", {})
+    if not isinstance(inventory, dict):
+        return f"has a non-object 'inventory' ({type(inventory).__name__})", 0
+    total = inventory.get("total", 0)
+    if isinstance(total, bool) or not isinstance(total, int) or total < 0:
+        return f"has an invalid inventory 'total': {total!r}", 0
+    return None, total
+
+
 def smoke_recon(skill_dir=SKILL_DIR):
     """Run recon.py on each eval app; validate JSON inventory and SARIF 2.1.0."""
     recon = skill_dir / "scripts" / "recon.py"
@@ -243,8 +261,10 @@ def smoke_recon(skill_dir=SKILL_DIR):
             except (OSError, ValueError) as exc:
                 problems.append(f"recon.py wrote no valid JSON for {app.name}: {exc}")
                 continue
-            total = data.get("inventory", {}).get("total", 0)
-            if not total:
+            shape_problem, total = _inventory_total(data)
+            if shape_problem:
+                problems.append(f"recon.py JSON for {app.name} {shape_problem}")
+            elif not total:
                 problems.append(f"recon.py reported 0 files for {app.name}")
 
             try:
